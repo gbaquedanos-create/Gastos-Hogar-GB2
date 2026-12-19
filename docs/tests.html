@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>Pruebas · Gastos Hogar</title>
+  <style>
+    body { font: 14px/1.4 system-ui, sans-serif; margin: 16px; }
+    .ok { color: #006c10; } .fail { color: #b3261e; font-weight: 600; }
+    pre { white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h1>Pruebas de logic.js</h1>
+  <p id="summary">Corriendo…</p>
+  <pre id="out"></pre>
+  <script src="logic.js"></script>
+  <script src="test-runner.js"></script>
+  <script>
+    const L = window.Logic;
+    const { test, eq, ok, throws, done } = window.TestRunner;
+
+    const CATS = [
+      { subId: 'auto-bencina', categoria: 'Auto', subcategoria: 'Bencina', presupuesto: 100000, orden: 1, activa: true },
+      { subId: 'auto-otros', categoria: 'Auto', subcategoria: 'Otros', presupuesto: 20000, orden: 2, activa: true },
+      { subId: 'casa-luz', categoria: 'Casa', subcategoria: 'Luz', presupuesto: 50000, orden: 3, activa: true },
+      { subId: 'salud-otros', categoria: 'Salud', subcategoria: 'Otros', presupuesto: 30000, orden: 4, activa: true },
+      { subId: 'casa-vieja', categoria: 'Casa', subcategoria: 'Vieja', presupuesto: 99999, orden: 5, activa: false },
+    ];
+    const G = (o) => Object.assign({ id: 'id-' + Math.random().toString(36).slice(2, 10), fechaPago: '2026-12-05', mes: '2026-12', subId: 'auto-bencina', monto: 10000, pago: 'Gabriel', comentario: '', compraId: '', cuota: '' }, o);
+    const data = (gastos, ingresos) => ({ categorias: CATS, gastos: gastos || [], ingresos: ingresos || [] });
+
+    // ---------- Meses ----------
+    test('addMonths cruza de diciembre a enero y vuelve', () => {
+      eq(L.addMonths('2026-12', 1), '2027-01');
+      eq(L.addMonths('2027-01', -1), '2026-12');
+      eq(L.addMonths('2026-11', 14), '2028-01');
+      eq(L.addMonths('2026-03', -15), '2024-12');
+    });
+    test('monthRange devuelve del más antiguo al más reciente', () => {
+      eq(L.monthRange('2027-02', 3), ['2026-12', '2027-01', '2027-02']);
+    });
+    test('monthKey desde string y Date', () => {
+      eq(L.monthKey('2026-11-30'), '2026-11');
+      eq(L.monthKey(new Date(2026, 0, 15)), '2026-01');
+    });
+    test('isValidDate rechaza fechas imposibles', () => {
+      ok(L.isValidDate('2026-02-28'));
+      ok(!L.isValidDate('2026-02-30'));
+      ok(!L.isValidDate('2026-13-01'));
+      ok(!L.isValidDate('26-01-01'));
+    });
+    test('monthLabel en español', () => { eq(L.monthLabel('2026-12'), 'Diciembre 2026'); eq(L.monthShort('2027-01'), 'Ene'); });
+
+    // ---------- Montos ----------
+    test('parseMonto acepta separadores y símbolos', () => {
+      eq(L.parseMonto('12.500'), 12500);
+      eq(L.parseMonto('$1.234.567'), 1234567);
+      ok(isNaN(L.parseMonto('')));
+      ok(isNaN(L.parseMonto('abc')));
+      eq(L.parseMonto(-3000), 3000);
+    });
+    test('formatCLP usa formato chileno', () => {
+      ok(L.formatCLP(5355000).indexOf('5.355.000') >= 0, L.formatCLP(5355000));
+      eq(L.formatCLP(-5000), '-' + L.formatCLP(5000), 'negativo con el signo antes del $');
+      eq(L.formatCLP(0), L.formatCLP(null));
+    });
+    test('formatCompact para ejes', () => {
+      eq(L.formatCompact(1200000), '$1,2 M');
+      eq(L.formatCompact(350000), '$350 mil');
+      eq(L.formatCompact(0), '$0');
+    });
+
+    // ---------- Cuotas ----------
+    test('splitCuotas divide exacto y avanza de mes (cruza el año)', () => {
+      const c = L.splitCuotas(300000, 3, '2026-12');
+      eq(c.map(x => x.monto), [100000, 100000, 100000]);
+      eq(c.map(x => x.mes), ['2026-12', '2027-01', '2027-02']);
+      eq(c.map(x => x.cuota), ['1/3', '2/3', '3/3']);
+    });
+    test('splitCuotas deja el resto en la primera cuota y la suma calza', () => {
+      const c = L.splitCuotas(100000, 3, '2026-12');
+      eq(c.map(x => x.monto), [33334, 33333, 33333]);
+      eq(c.reduce((s, x) => s + x.monto, 0), 100000);
+    });
+    test('splitCuotas con monto negativo mantiene el signo', () => {
+      const c = L.splitCuotas(-10001, 2, '2026-01');
+      eq(c.map(x => x.monto), [-5001, -5000]);
+    });
+    test('splitCuotas valida número de cuotas y monto', () => {
+      throws(() => L.splitCuotas(1000, 1, '2026-01'));
+      throws(() => L.splitCuotas(1000, 49, '2026-01'));
+      throws(() => L.splitCuotas(2, 3, '2026-01'));
+      throws(() => L.splitCuotas(0, 3, '2026-01'));
+      throws(() => L.splitCuotas(1000.5, 3, '2026-01'));
+    });
+    test('buildGastos con cuotas crea N gastos con la misma compra', () => {
+      let n = 0;
+      const idGen = () => 'gen-id-000' + (++n);
+      const gs = L.buildGastos({ fechaPago: '2026-12-10', mes: '2026-12', subId: 'casa-luz', monto: 90000, pago: 'Gracia', comentario: '  tv  ', cuotas: 3 }, idGen);
+      eq(gs.length, 3);
+      ok(gs.every(g => g.compraId === gs[0].compraId && g.compraId));
+      eq(new Set(gs.map(g => g.id)).size, 3);
+      eq(gs.map(g => g.mes), ['2026-12', '2027-01', '2027-02']);
+      ok(gs.every(g => g.fechaPago === '2026-12-10' && g.comentario === 'tv' && g.pago === 'Gracia'));
+      eq(gs.reduce((s, g) => s + g.monto, 0), 90000);
+    });
+    test('buildGastos sin cuotas mantiene el id al editar', () => {
+      const gs = L.buildGastos({ id: 'existing-1', fechaPago: '2026-11-28', mes: '2026-12', subId: 'casa-luz', monto: -5000, pago: 'Gabriel', comentario: '' }, () => 'x');
+      eq(gs.length, 1); eq(gs[0].id, 'existing-1'); eq(gs[0].monto, -5000); eq(gs[0].mes, '2026-12');
+    });
+
+    // ---------- Validación ----------
+    test('validateGasto acepta un gasto válido y una devolución negativa', () => {
+      eq(L.validateGasto(G(), CATS), null);
+      eq(L.validateGasto(G({ monto: -2500 }), CATS), null);
+    });
+    test('validateGasto rechaza datos inválidos', () => {
+      ok(L.validateGasto(G({ monto: 0 }), CATS));
+      ok(L.validateGasto(G({ monto: 12.5 }), CATS));
+      ok(L.validateGasto(G({ monto: 100000001 }), CATS));
+      ok(L.validateGasto(G({ pago: 'Pedro' }), CATS));
+      ok(L.validateGasto(G({ subId: 'no-existe' }), CATS));
+      ok(L.validateGasto(G({ mes: '2026-13' }), CATS));
+      ok(L.validateGasto(G({ fechaPago: '2026-02-31' }), CATS));
+      ok(L.validateGasto(G({ comentario: 'x'.repeat(301) }), CATS));
+      ok(L.validateGasto(G({ id: 'a b' }), CATS));
+    });
+
+    // ---------- Agregación ----------
+    test('aggregate usa el mes de presupuesto, no el de pago', () => {
+      const d = data([G({ fechaPago: '2026-11-28', mes: '2026-12', monto: 40000 }), G({ mes: '2026-11', fechaPago: '2026-11-02', monto: 7000 })]);
+      eq(L.aggregate(d, '2026-12').gastado, 40000);
+      eq(L.aggregate(d, '2026-11').gastado, 7000);
+    });
+    test('aggregate descuenta devoluciones, ignora eliminados y respeta el orden', () => {
+      const d = data([G({ monto: 50000 }), G({ monto: -15000 }), G({ monto: 99999, eliminado: true }), G({ subId: 'casa-luz', monto: 1000 })]);
+      const a = L.aggregate(d, '2026-12');
+      eq(a.gastado, 36000);
+      eq(a.categorias.map(c => c.nombre), ['Auto', 'Casa', 'Salud']);
+      const auto = a.categorias[0];
+      eq(auto.gastado, 35000);
+      eq(auto.presupuesto, 120000);
+      eq(auto.subs.find(s => s.subId === 'auto-bencina').count, 2);
+    });
+    test('aggregate: subcategoría inactiva no suma presupuesto y solo aparece si tiene gastos', () => {
+      let a = L.aggregate(data([]), '2026-12');
+      const casa = a.categorias.find(c => c.nombre === 'Casa');
+      eq(casa.presupuesto, 50000);
+      ok(!casa.subs.some(s => s.subId === 'casa-vieja'));
+      a = L.aggregate(data([G({ subId: 'casa-vieja', monto: 3000 })]), '2026-12');
+      ok(a.categorias.find(c => c.nombre === 'Casa').subs.some(s => s.subId === 'casa-vieja'));
+      eq(a.presupuesto, 200000);
+    });
+    test('aggregate: dos subcategorías "Otros" en categorías distintas no se mezclan', () => {
+      const a = L.aggregate(data([G({ subId: 'auto-otros', monto: 1 }), G({ subId: 'salud-otros', monto: 2 })]), '2026-12');
+      eq(a.categorias.find(c => c.nombre === 'Auto').gastado, 1);
+      eq(a.categorias.find(c => c.nombre === 'Salud').gastado, 2);
+    });
+
+    // ---------- Semáforo ----------
+    test('budgetStatus: ok < 80%, warn 80–100%, over > 100%', () => {
+      eq(L.budgetStatus(79, 100).level, 'ok');
+      eq(L.budgetStatus(80, 100).level, 'warn');
+      eq(L.budgetStatus(100, 100).level, 'warn');
+      eq(L.budgetStatus(101, 100).level, 'over');
+      eq(L.budgetStatus(-50, 100).level, 'ok');
+      eq(L.budgetStatus(10, 0).level, 'over');
+      eq(L.budgetStatus(0, 0).level, 'ok');
+      eq(L.budgetStatus(30, 100).restante, 70);
+    });
+
+    // ---------- Liquidación ----------
+    test('settlement: Gracia transfiere su sueldo menos lo que pagó', () => {
+      const d = data(
+        [G({ pago: 'Gracia', monto: 300000 }), G({ pago: 'Gabriel', monto: 500000 }), G({ pago: 'Gracia', monto: -20000 })],
+        [{ mes: '2026-12', persona: 'Gracia', monto: 1000000 }, { mes: '2026-12', persona: 'Gabriel', monto: 2000000 }],
+      );
+      const s = L.settlement(d, '2026-12');
+      eq(s.pagado, { Gabriel: 500000, Gracia: 280000 });
+      eq(s.transferencia, 720000);
+      eq(s.totalGastos, 780000);
+      eq(s.totalIngresos, 3000000);
+      eq(s.ahorro, 2220000);
+      ok(s.ingresosCompletos);
+    });
+    test('settlement negativo: Gabriel le transfiere a Gracia', () => {
+      const d = data([G({ pago: 'Gracia', monto: 1200000 })], [{ mes: '2026-12', persona: 'Gracia', monto: 1000000 }]);
+      eq(L.settlement(d, '2026-12').transferencia, -200000);
+    });
+    test('settlement usa el mes de presupuesto y sin sueldo de Gracia no calcula', () => {
+      const d = data([G({ pago: 'Gracia', fechaPago: '2026-11-30', mes: '2026-12', monto: 100000 })],
+        [{ mes: '2026-12', persona: 'Gabriel', monto: 2000000 }, { mes: '2026-11', persona: 'Gracia', monto: 900000 }]);
+      const dic = L.settlement(d, '2026-12');
+      eq(dic.pagado.Gracia, 100000);
+      eq(dic.transferencia, null);
+      ok(!dic.ingresosCompletos);
+      eq(L.settlement(d, '2026-11').transferencia, 900000);
+    });
+
+    // ---------- Evolución ----------
+    test('evolution: totales por mes, presupuesto y promedio solo de meses con datos', () => {
+      const d = data([
+        G({ mes: '2026-10', fechaPago: '2026-10-01', monto: 100 }),
+        G({ mes: '2026-12', monto: 300 }),
+        G({ mes: '2026-12', subId: 'casa-luz', monto: 50 }),
+      ]);
+      const ev = L.evolution(d, { tipo: 'total' }, '2026-12', 12);
+      eq(ev.meses.length, 12);
+      eq(ev.meses[11], { mes: '2026-12', gastado: 350, conDatos: true });
+      eq(ev.meses[10].conDatos, false);
+      eq(ev.promedio, 225);
+      eq(ev.presupuesto, 200000);
+    });
+    test('evolution por categoría y por subcategoría', () => {
+      const d = data([G({ monto: 300 }), G({ subId: 'auto-otros', monto: 20 }), G({ subId: 'casa-luz', monto: 50 }), G({ mes: '2026-11', fechaPago: '2026-11-01', subId: 'casa-luz', monto: 10 })]);
+      const cat = L.evolution(d, { tipo: 'cat', nombre: 'Auto' }, '2026-12', 3);
+      eq(cat.meses.map(m => m.gastado), [0, 0, 320]);
+      eq(cat.presupuesto, 120000);
+      const sub = L.evolution(d, { tipo: 'sub', subId: 'casa-luz' }, '2026-12', 3);
+      eq(sub.meses.map(m => m.gastado), [0, 10, 50]);
+      eq(sub.promedio, 30);
+      eq(sub.presupuesto, 50000);
+    });
+
+    // ---------- Operaciones ----------
+    test('applyOp saveGastos inserta, actualiza y completa nombres desde categorías', () => {
+      let d = data([]);
+      d = L.applyOp(d, { action: 'saveGastos', payload: { gastos: [G({ id: 'abc-12345', subId: 'casa-luz' })] } });
+      eq(d.gastos.length, 1);
+      eq(d.gastos[0].categoria, 'Casa'); eq(d.gastos[0].subcategoria, 'Luz');
+      d = L.applyOp(d, { action: 'saveGastos', payload: { gastos: [G({ id: 'abc-12345', subId: 'auto-bencina', monto: 777 })] } });
+      eq(d.gastos.length, 1);
+      eq(d.gastos[0].monto, 777); eq(d.gastos[0].categoria, 'Auto');
+    });
+    test('applyOp deleteGastos, saveIngreso (reemplaza) y saveBudgets', () => {
+      let d = data([G({ id: 'del-000001' }), G({ id: 'keep-00001' })]);
+      d = L.applyOp(d, { action: 'deleteGastos', payload: { ids: ['del-000001'] } });
+      eq(d.gastos.map(g => g.id), ['keep-00001']);
+      d = L.applyOp(d, { action: 'saveIngreso', payload: { mes: '2026-12', persona: 'Gracia', monto: 1 } });
+      d = L.applyOp(d, { action: 'saveIngreso', payload: { mes: '2026-12', persona: 'Gracia', monto: 2 } });
+      eq(d.ingresos.length, 1); eq(d.ingresos[0].monto, 2);
+      d = L.applyOp(d, { action: 'saveBudgets', payload: { items: [{ subId: 'casa-luz', presupuesto: 60000 }] } });
+      eq(d.categorias.find(c => c.subId === 'casa-luz').presupuesto, 60000);
+      eq(CATS.find(c => c.subId === 'casa-luz').presupuesto, 50000, 'no muta el original');
+      throws(() => L.applyOp(d, { action: 'nada' }));
+    });
+
+    // ---------- Movimientos ----------
+    test('filterMovimientos: búsqueda sin tildes, filtros y orden por fecha', () => {
+      const d = data([
+        G({ id: 'm-0000001', fechaPago: '2026-12-01', comentario: 'Café con amigos', pago: 'Gracia', subcategoria: 'Bencina', categoria: 'Auto' }),
+        G({ id: 'm-0000002', fechaPago: '2026-12-09', comentario: 'Bencina', subId: 'casa-luz', categoria: 'Casa', subcategoria: 'Luz' }),
+        G({ id: 'm-0000003', fechaPago: '2026-11-20', mes: '2026-12', comentario: '' , subcategoria: 'Bencina', categoria: 'Auto'}),
+      ]);
+      eq(L.filterMovimientos(d, '2026-12', {}).map(g => g.id), ['m-0000002', 'm-0000001', 'm-0000003']);
+      eq(L.filterMovimientos(d, '2026-12', { q: 'cafe' }).map(g => g.id), ['m-0000001']);
+      eq(L.filterMovimientos(d, '2026-12', { persona: 'Gracia' }).map(g => g.id), ['m-0000001']);
+      eq(L.filterMovimientos(d, '2026-12', { cat: 'Casa' }).map(g => g.id), ['m-0000002']);
+      eq(L.filterMovimientos(d, '2026-12', { subId: 'auto-bencina' }).length, 2);
+    });
+    test('categoryTree agrupa en orden y puede omitir inactivas', () => {
+      eq(L.categoryTree(CATS, true).map(c => c.nombre + ':' + c.subs.length), ['Auto:2', 'Casa:1', 'Salud:1']);
+      eq(L.categoryTree(CATS, false).find(c => c.nombre === 'Casa').subs.length, 2);
+    });
+    test('uuid genera ids válidos y distintos', () => {
+      const a = L.uuid(), b = L.uuid();
+      ok(/^[A-Za-z0-9-]{8,64}$/.test(a)); ok(a !== b);
+    });
+
+    done();
+  </script>
+</body>
+</html>
